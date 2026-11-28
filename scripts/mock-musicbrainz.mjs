@@ -87,7 +87,7 @@ const server = http.createServer((req, res) => {
 
   const send = (status, body) =>
     setTimeout(() => {
-      res.writeHead(status, { "Content-Type": "application/json" });
+      res.writeHead(status, { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*" });
       res.end(JSON.stringify(body));
     }, LATENCY_MS);
 

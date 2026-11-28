@@ -4,7 +4,9 @@ Search for any song and instantly look up its release year, using the [MusicBrai
 
 Type a few letters, pick a suggestion (mouse or keyboard), and SongYear shows the year the song first came out, the artist, and the edition you picked, with a note when that edition is a later reissue. Recently viewed songs are kept in your browser.
 
-Built with Next.js (App Router) and TypeScript. The browser only talks to SongYear's own API; every MusicBrainz call goes through a server-side, rate-limited queue with a cache in front of it.
+**Live:** https://maxgalm.github.io/songyear/
+
+Built with Next.js (App Router) and TypeScript. There are two builds from the same code: a static site for GitHub Pages, where the browser calls MusicBrainz itself through a rate-limited queue, and a server build where every MusicBrainz call goes through SongYear's own API with a shared queue and cache.
 
 ## Getting started
 
@@ -24,6 +26,7 @@ Other scripts:
 | `npm test` | Unit tests (Vitest) |
 | `npm run typecheck` | TypeScript check |
 | `npm run build && npm start` | Production build and server |
+| `npm run build:static` | Static site for GitHub Pages, written to `out/` |
 
 ## Environment variables
 
@@ -132,9 +135,27 @@ The queue and caches are per server process (stored on `globalThis` so dev hot r
 
 ## Deploying
 
+### GitHub Pages (static, no server)
+
+The live site is **https://maxgalm.github.io/songyear/**. Every push to `main` runs `.github/workflows/pages.yml`, which tests, builds a static export and publishes it to the `gh-pages` branch. If the site doesn't appear, open the repository's **Settings → Pages** and set the source to **Deploy from a branch → `gh-pages` / root**.
+
+GitHub Pages can only serve files, so the static build (`npm run build:static`, which sets `NEXT_PUBLIC_STATIC_EXPORT=1`) has no `/api` routes. Instead, each visitor's browser calls MusicBrainz directly, using the same code as the server:
+
+- **Rate limit:** each browser tab has its own queue with 1.1 s spacing. MusicBrainz limits per IP address, and every visitor has their own, so each stays under 1 request per second.
+- **Cache:** in memory for the open tab (search 1 h, songs 24 h). Recently viewed songs stay in `localStorage` as usual.
+- **User-Agent:** browsers don't let a page set `User-Agent`, so MusicBrainz sees the visitor's normal browser string. That is the expected setup for client-side apps; the server build still sends `SongYear/0.1.0 (…)`.
+- **Errors:** if MusicBrainz answers an overload error without CORS headers, the browser can't read it, so the app shows "Couldn't reach MusicBrainz… retry" instead of the rate-limit message.
+- Build-time options: `NEXT_PUBLIC_BASE_PATH` (e.g. `/songyear`) and, for testing, `NEXT_PUBLIC_MUSICBRAINZ_BASE_URL`.
+
+To preview the static build locally: `npm run build:static && npx serve out`.
+
+### Server build
+
+The server build keeps the original design: the browser talks only to SongYear's `/api`, and the server holds one queue and cache for everyone. Use it if you want caching shared across visitors or a custom User-Agent.
+
 SongYear needs **one long-running Node.js process**. The rate limiter and caches live in that process's memory, and the 1 request/second budget is per IP address.
 
-### Docker (recommended)
+#### Docker
 
 ```bash
 docker build -t songyear .
@@ -144,7 +165,7 @@ docker run -d -p 3000:3000 --restart unless-stopped --name songyear songyear
 
 The image uses Next.js's standalone output (about 330 MB, Node 22 Alpine), runs as a non-root user, and has a `HEALTHCHECK` on `/api/health`. Put it behind any reverse proxy or host that runs containers (Fly.io, Render, Railway, a VPS with Caddy or nginx, and so on).
 
-### Without Docker
+#### Without Docker
 
 ```bash
 npm ci
@@ -152,7 +173,7 @@ npm run build
 npm start            # PORT=3000 by default
 ```
 
-### Things to know
+#### Things to know
 
 - **Run a single instance.** Each instance has its own queue. Two instances behind the same outbound IP could together send 2 requests/second and get `503`s from MusicBrainz. Scale up rather than out, or replace the queue with a shared limiter (e.g. Redis) first.
 - **Serverless hosts (Vercel, Netlify, AWS Lambda) are not a good fit.** Each function instance gets its own memory, so the queue and cache don't hold across instances and cold starts lose the cache. The app runs there, but the 1 req/s guarantee doesn't.

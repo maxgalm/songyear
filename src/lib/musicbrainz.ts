@@ -49,7 +49,11 @@ export interface MbRecordingSearch {
 
 export interface MusicBrainzClientOptions {
   queue: RateLimitedQueue;
-  userAgent: string;
+  /**
+   * Sent as User-Agent. Leave undefined in the browser: browsers don't let pages set
+   * User-Agent, and a custom header would force a CORS preflight on every request.
+   */
+  userAgent?: string;
   baseUrl?: string;
   fetchImpl?: typeof fetch;
   /** How many times to retry a 503 (each retry goes back through the queue). */
@@ -75,7 +79,7 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
 
 export class MusicBrainzClient {
   private readonly queue: RateLimitedQueue;
-  private readonly userAgent: string;
+  private readonly userAgent: string | undefined;
   private readonly baseUrl: string;
   private readonly fetchImpl: typeof fetch;
   private readonly max503Retries: number;
@@ -100,7 +104,9 @@ export class MusicBrainzClient {
       const res = await this.queue.enqueue(
         () =>
           this.fetchImpl(url.toString(), {
-            headers: { "User-Agent": this.userAgent, Accept: "application/json" },
+            headers: this.userAgent
+              ? { "User-Agent": this.userAgent, Accept: "application/json" }
+              : { Accept: "application/json" }, // CORS-safelisted, no preflight
             signal,
           }),
         signal,
