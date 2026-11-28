@@ -1,6 +1,8 @@
 /** Server-side configuration read from environment variables, with local-dev defaults. */
 
-const DEFAULT_CONTACT = "https://example.com/songyear-local-dev";
+// The project's public repository: a real contact, so the app works out of the box.
+// Deployments run by someone else should set USER_AGENT_CONTACT to their own email or URL.
+const DEFAULT_CONTACT = "https://github.com/maxgalm/songyear";
 export const MIN_ALLOWED_INTERVAL_MS = 1000;
 
 function intFromEnv(name: string, fallback: number): number {

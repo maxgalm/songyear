@@ -8,25 +8,61 @@ export function artistCreditString(credits: MbArtistCredit[] | undefined): strin
 }
 
 const LUCENE_SPECIAL = /[+\-&|!(){}[\]^"~*?:\\/]/g;
+const HAS_WORD_CHAR = /[\p{L}\p{N}]/u;
+export const MAX_QUERY_LENGTH = 120;
+const MAX_TERMS = 10;
 
-/**
- * Turn what the user typed into a MusicBrainz Lucene query. Special characters are
- * escaped, and the last word also matches as a prefix so "bohemian rhap" finds
- * "Bohemian Rhapsody" while the user is still typing.
- */
-export function buildSearchQuery(input: string): string {
-  const words = input
+/** Lowercased, Lucene-escaped words; tokens with no letters or digits (like "-" or "&") are dropped. */
+function toTerms(input: string): string[] {
+  return input
     .toLowerCase()
     .split(/\s+/)
-    .map((w) => w.replace(LUCENE_SPECIAL, "\\$&"))
-    .filter(Boolean);
-  if (words.length === 0) return "";
-  const last = words[words.length - 1];
-  const head = words.slice(0, -1);
-  const lastClause = last.length >= 2 && !last.endsWith("\\") ? `(${last} OR ${last}*)` : last;
-  // Recording title must contain the words; matching the phrase scores higher.
-  const titleTerms = [...head, lastClause].map((t) => `recording:${t}`).join(" AND ");
-  return `(${titleTerms}) OR recording:"${words.join(" ")}"^3`;
+    .filter((w) => HAS_WORD_CHAR.test(w))
+    .slice(0, MAX_TERMS)
+    .map((w) => w.replace(LUCENE_SPECIAL, "\\$&"));
+}
+
+/** `field:(w)` for each word, ANDed; the last word also matches as a prefix when `prefixLast`. */
+function allIn(fields: string[], terms: string[], prefixLast: boolean): string {
+  return terms
+    .map((t, i) => {
+      const value = prefixLast && i === terms.length - 1 && t.length >= 2 ? `(${t} OR ${t}*)` : t;
+      const parts = fields.map((f) => `${f}:${value}`);
+      return parts.length === 1 ? parts[0] : `(${parts.join(" OR ")})`;
+    })
+    .join(" AND ");
+}
+
+/**
+ * Turn what the user typed into a MusicBrainz recording-search Lucene query.
+ *
+ * - Every word must appear in the song title or the artist credit, so
+ *   "bohemian rhapsody queen" works, and the last word also matches as a prefix
+ *   so results appear while the user is still typing ("bohemian rhap").
+ * - "<title> by <artist>" is also tried as an explicit split, so "hello by adele"
+ *   works while "stand by me" still matches the title.
+ * - Exact title phrase and title-only matches are boosted above artist matches.
+ */
+export function buildSearchQuery(input: string): string {
+  const text = input.slice(0, MAX_QUERY_LENGTH);
+  const terms = toTerms(text);
+  if (terms.length === 0) return "";
+
+  const clauses = [
+    `recording:"${terms.join(" ")}"^4`,
+    `(${allIn(["recording"], terms, true)})^2`,
+    `(${allIn(["recording", "artist"], terms, true)})`,
+  ];
+
+  const by = text.toLowerCase().lastIndexOf(" by ");
+  if (by > 0) {
+    const titleTerms = toTerms(text.slice(0, by));
+    const artistTerms = toTerms(text.slice(by + 4));
+    if (titleTerms.length && artistTerms.length) {
+      clauses.push(`(${allIn(["recording"], titleTerms, false)} AND ${allIn(["artist"], artistTerms, true)})^3`);
+    }
+  }
+  return clauses.join(" OR ");
 }
 
 function earliestRelease(releases: MbRelease[] | undefined): { release: MbRelease; date: PartialDate } | null {

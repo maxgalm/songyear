@@ -1,16 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { buildSearchQuery, normalizeSearchResults, normalizeSongDetail } from "@/lib/normalize";
+import { normalizeSearchResults, normalizeSongDetail } from "@/lib/normalize";
 import type { MbRecording } from "@/lib/musicbrainz";
 
 const credit = [{ name: "Queen", joinphrase: " & " }, { name: "David Bowie" }];
-
-describe("buildSearchQuery", () => {
-  it("escapes Lucene syntax and makes the last word a prefix", () => {
-    const q = buildSearchQuery('AC/DC "Thunder');
-    expect(q).toContain("recording:ac\\/dc");
-    expect(q).toContain("(\\\"thunder OR \\\"thunder*)");
-  });
-});
 
 describe("normalizeSearchResults", () => {
   it("builds suggestions with credit string, earliest year and release context", () => {

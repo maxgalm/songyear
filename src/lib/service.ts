@@ -1,7 +1,7 @@
 import { TTLCache } from "./cache";
 import { getConfig } from "./config";
 import { MusicBrainzClient, type MbRecording } from "./musicbrainz";
-import { buildSearchQuery, normalizeSearchResults, normalizeSongDetail } from "./normalize";
+import { MAX_QUERY_LENGTH, buildSearchQuery, normalizeSearchResults, normalizeSongDetail } from "./normalize";
 import { RateLimitedQueue } from "./rateLimiter";
 import type { SearchSuggestion, SongDetail } from "./types";
 
@@ -14,7 +14,7 @@ export function isMbid(value: string): boolean {
 }
 
 export function normalizeQuery(q: string | null | undefined): string {
-  return (q ?? "").trim().replace(/\s+/g, " ");
+  return (q ?? "").trim().replace(/\s+/g, " ").slice(0, MAX_QUERY_LENGTH).trim();
 }
 
 export interface SongYearServiceDeps {
@@ -62,9 +62,6 @@ export class SongYearService {
 
 export function createService(overrides: { fetchImpl?: typeof fetch } = {}): SongYearService {
   const cfg = getConfig();
-  if (cfg.usingDefaultContact && process.env.NODE_ENV === "production") {
-    console.warn("[songyear] USER_AGENT_CONTACT is not set; MusicBrainz asks for a real contact in the User-Agent.");
-  }
   const queue = new RateLimitedQueue({ minIntervalMs: cfg.minIntervalMs, maxQueue: cfg.maxQueue });
   const client = new MusicBrainzClient({ queue, userAgent: cfg.userAgent, baseUrl: cfg.mbBaseUrl, fetchImpl: overrides.fetchImpl });
   return new SongYearService({

@@ -100,9 +100,14 @@ const server = http.createServer((req, res) => {
     return rec ? send(200, rec) : send(404, { error: "Not Found" });
   }
   if (url.pathname === "/ws/2/recording") {
-    const q = (url.searchParams.get("query") ?? "").toLowerCase();
-    const words = [...q.matchAll(/recording:\(?\\?"?([a-z0-9]+)/g)].map((m) => m[1]);
-    const hits = RECORDINGS.filter((r) => words.every((w) => r.title.toLowerCase().split(/\s+/).some((t) => t.startsWith(w))));
+    // SongYear's query starts with the exact phrase: recording:"word word"^4.
+    // Approximate MusicBrainz: every word must start a word of the title or artist credit.
+    const q = url.searchParams.get("query") ?? "";
+    const phrase = /^recording:"((?:[^"\\]|\\.)*)"/.exec(q)?.[1] ?? "";
+    const words = phrase.replace(/\\(.)/g, "$1").split(/\s+/).filter(Boolean);
+    const haystack = (r) =>
+      `${r.title} ${(r["artist-credit"] ?? []).map((c) => c.name).join(" ")}`.toLowerCase().split(/[\s&]+/);
+    const hits = words.length ? RECORDINGS.filter((r) => words.every((w) => haystack(r).some((t) => t.startsWith(w)))) : [];
     return send(200, {
       count: hits.length,
       offset: 0,

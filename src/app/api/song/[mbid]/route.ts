@@ -15,7 +15,12 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ mbid: strin
   try {
     const { song, cached } = await getService().song(mbid, releaseId, req.signal);
     const body: SongResponse = { song, cached };
-    return NextResponse.json(body, { headers: { "X-Cache": cached ? "HIT" : "MISS" } });
+    return NextResponse.json(body, {
+      headers: {
+        "X-Cache": cached ? "HIT" : "MISS",
+        "Cache-Control": "public, max-age=3600, s-maxage=86400, stale-while-revalidate=604800",
+      },
+    });
   } catch (err) {
     return errorResponse(err);
   }

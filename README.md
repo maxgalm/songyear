@@ -12,9 +12,10 @@ Requires Node.js 20 or newer.
 
 ```bash
 npm install
-cp .env.example .env.local   # then set USER_AGENT_CONTACT to your email or project URL
 npm run dev                  # http://localhost:3000
 ```
+
+No configuration is needed: every setting has a working default. Copy `.env.example` to `.env.local` only if you want to change one.
 
 Other scripts:
 
@@ -30,20 +31,21 @@ Other scripts:
 | --- | --- | --- |
 | `APP_NAME` | `SongYear` | First part of the User-Agent |
 | `APP_VERSION` | `0.1.0` | Version in the User-Agent |
-| `USER_AGENT_CONTACT` | `https://example.com/songyear-local-dev` | Contact in the User-Agent. **Set this** to a real email or URL before deploying; MusicBrainz may block anonymous-looking clients. A warning is logged in production while it is unset. |
+| `USER_AGENT_CONTACT` | `https://github.com/maxgalm/songyear` | Contact in the User-Agent. The default is this project's repository. If you fork or run your own public deployment, set your own email or URL so MusicBrainz can reach you. |
 | `MB_MIN_INTERVAL_MS` | `1100` | Minimum gap between outbound MusicBrainz requests. Values under 1000 are raised to 1000. |
 | `MB_MAX_QUEUE` | `50` | Requests allowed to wait in the queue. Beyond this the API answers `503` with `Retry-After`. |
 | `SEARCH_CACHE_TTL_SECONDS` | `3600` | How long search results are cached |
 | `SONG_CACHE_TTL_SECONDS` | `86400` | How long song lookups are cached |
 | `MUSICBRAINZ_BASE_URL` | `https://musicbrainz.org/ws/2` | Testing only: point at a mirror or the mock server |
 
-Every request to MusicBrainz sends `User-Agent: ${APP_NAME}/${APP_VERSION} (${USER_AGENT_CONTACT})`, for example `SongYear/0.1.0 (you@example.com)`.
+Every request to MusicBrainz sends `User-Agent: ${APP_NAME}/${APP_VERSION} (${USER_AGENT_CONTACT})`, for example `SongYear/0.1.0 (https://github.com/maxgalm/songyear)`.
 
 ## API
 
 ### `GET /api/search?q=<query>`
 
-- `q` is trimmed. Under 2 characters returns `{ "results": [] }` without calling MusicBrainz.
+- `q` is trimmed and capped at 120 characters. Under 2 characters returns `{ "results": [] }` without calling MusicBrainz.
+- Every word must appear in the song title or the artist credit, so `bohemian rhapsody queen` and `pressure bowie` both work. The last word also matches as a prefix, so suggestions appear mid-word. `<title> by <artist>` (e.g. `hello by adele`) is tried as an explicit split too, while `stand by me` still matches the title. Exact title matches rank highest.
 - Returns up to 8 suggestions:
 
 ```json
@@ -92,7 +94,11 @@ Looks up the recording with `inc=artist-credits+releases+release-groups`.
 
 Errors are JSON `{ error, code, retryAfterSeconds? }`: `400` bad ID, `404` unknown recording, `503` rate limited or queue full (with a `Retry-After` header), `502` MusicBrainz unreachable.
 
-Responses carry `X-Cache: HIT` or `MISS`.
+Responses carry `X-Cache: HIT` or `MISS`. Successful responses are publicly cacheable (`search`: 5 min in browsers, 1 h on a CDN; `song`: 1 h / 1 day), so a CDN in front of the app takes load off the queue too.
+
+### `GET /api/health`
+
+`{ "status": "ok", "queue": { "pending", "minIntervalMs" }, "cache": { "search", "song" } }`. Never calls MusicBrainz; use it for load-balancer and container health checks.
 
 ## Rate limiting and caching
 
@@ -121,8 +127,37 @@ The queue and caches are per server process (stored on `globalThis` so dev hot r
 - **Release group dates can be earlier than the recording.** If a recording was added to a later edition of an album (a bonus track, say), the release group's first-release date is the album's original date, which predates that track. SongYear still uses it as "earliest", which can be a year too early for bonus tracks.
 - **Partial dates.** MusicBrainz dates can be `YYYY`, `YYYY-MM` or `YYYY-MM-DD`. All three parse; only the year is required. Within the same year, a more precise date sorts first.
 - **Missing or bad dates.** Empty, missing, `????`, `0000` or malformed dates are ignored. If nothing is left, the year is `null` and the UI says "Year unknown". An impossible month or day (`1999-13-01`) keeps the year and drops the rest.
-- **Search relevance.** Suggestions match on the song title only, with the last word as a prefix (`bohemian rhap` finds *Bohemian Rhapsody*). Typing an artist name into the box doesn't narrow results yet.
+- **Search relevance.** Results are ranked by MusicBrainz. Very common titles ("Intro", "Home") return many unrelated recordings; adding the artist's name narrows them.
 - **Cold searches are slow under load.** With one request per second shared by everyone, a busy server queues searches. The cache helps for common queries; uncommon ones may wait a few seconds or get a `503`.
+
+## Deploying
+
+SongYear needs **one long-running Node.js process**. The rate limiter and caches live in that process's memory, and the 1 request/second budget is per IP address.
+
+### Docker (recommended)
+
+```bash
+docker build -t songyear .
+docker run -d -p 3000:3000 --restart unless-stopped --name songyear songyear
+# optional: -e USER_AGENT_CONTACT=you@example.com
+```
+
+The image uses Next.js's standalone output (about 330 MB, Node 22 Alpine), runs as a non-root user, and has a `HEALTHCHECK` on `/api/health`. Put it behind any reverse proxy or host that runs containers (Fly.io, Render, Railway, a VPS with Caddy or nginx, and so on).
+
+### Without Docker
+
+```bash
+npm ci
+npm run build
+npm start            # PORT=3000 by default
+```
+
+### Things to know
+
+- **Run a single instance.** Each instance has its own queue. Two instances behind the same outbound IP could together send 2 requests/second and get `503`s from MusicBrainz. Scale up rather than out, or replace the queue with a shared limiter (e.g. Redis) first.
+- **Serverless hosts (Vercel, Netlify, AWS Lambda) are not a good fit.** Each function instance gets its own memory, so the queue and cache don't hold across instances and cold starts lose the cache. The app runs there, but the 1 req/s guarantee doesn't.
+- **Security headers** are set in `next.config.ts`: a strict Content-Security-Policy (production only), `X-Frame-Options: DENY`, `nosniff`, `Referrer-Policy` and `Permissions-Policy`. The browser only ever talks to this app.
+- **Load.** One request per second shared by everyone is the hard ceiling for cache misses. The cache and CDN headers absorb repeated queries; `MB_MAX_QUEUE` (default 50, roughly 55 s of waiting) caps how long a request can queue before getting a fast `503`.
 
 ## Testing
 
@@ -134,7 +169,8 @@ The suites in `tests/` cover:
 
 - `useDebouncedSearch.test.tsx`: rapid typing sends one request after 350 ms; a superseded request is aborted and its late result ignored; whitespace-only changes don't re-send; nothing is sent under 2 characters; `503` and network failures become states.
 - `rateLimiter.test.ts`: concurrent jobs start ≥ 1000 ms apart; a slow job holds the next one; aborted jobs leave the queue; a full queue rejects; concurrent searches through the real client are spaced and carry the User-Agent; cache hits return while the queue is busy, without an outbound call; identical concurrent misses share one call; a `503` is retried once and then surfaces.
-- `dates.test.ts` and `normalize.test.ts`: `YYYY`, `YYYY-MM`, `YYYY-MM-DD`, missing and malformed dates; earliest-year selection; edition detection; Lucene escaping.
+- `dates.test.ts` and `normalize.test.ts`: `YYYY`, `YYYY-MM`, `YYYY-MM-DD`, missing and malformed dates; earliest-year selection; edition detection.
+- `query.test.ts`: title-or-artist matching, `X by Y` splitting, Lucene escaping, operator words, length caps.
 
 ### Running against a mock MusicBrainz
 
@@ -143,7 +179,7 @@ The suites in `tests/` cover:
 ```bash
 node scripts/mock-musicbrainz.mjs &
 MUSICBRAINZ_BASE_URL=http://localhost:4999/ws/2 npm run dev
-# try: bohemian, under pressure, bohemian demo (no date)
+# try: bohemian, pressure bowie, bohemian demo (no date)
 curl localhost:4999/__log   # arrival gaps between outbound requests
 ```
 
@@ -154,7 +190,8 @@ src/
   app/
     api/search/route.ts        GET /api/search
     api/song/[mbid]/route.ts   GET /api/song/:mbid
-    page.tsx, layout.tsx, globals.css
+    api/health/route.ts        GET /api/health
+    page.tsx, layout.tsx, error.tsx, not-found.tsx, globals.css
   components/                  SongYearApp, SongSearch (combobox), SongDetailCard
   hooks/                       useDebouncedSearch, useRecentSongs
   lib/
@@ -166,6 +203,7 @@ src/
     service.ts                 wires cache + queue + client; one per process
     config.ts                  environment variables
 scripts/mock-musicbrainz.mjs   fake MusicBrainz for local testing
+Dockerfile                     production image (standalone server)
 tests/                         Vitest suites
 ```
 

@@ -98,7 +98,8 @@ export function SongSearch({ onSelect }: Props) {
           type="text"
           autoComplete="off"
           spellCheck={false}
-          placeholder="Search for a song, e.g. Bohemian Rhapsody"
+          placeholder="Song title, optionally with artist"
+          maxLength={120}
           value={text}
           role="combobox"
           aria-expanded={showList}
